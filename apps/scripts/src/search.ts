@@ -11,7 +11,8 @@ import { dirname, resolve } from "node:path"
 import { fetchRawPages as fetchFr } from "./platforms/finca-raiz/client.js"
 import { fetchRawPages as fetchMc } from "./platforms/metro-cuadrado/client.js"
 import { setHttpCacheDir, httpStats } from "./http.js"
-import { loadPolygons, type NamedPolygon } from "./polygon-file.js"
+import { loadPolygons, pointInPolygon, type NamedPolygon } from "./polygon-file.js"
+import { renderMapPage } from "./map-page.js"
 import { normalizeText, parseElevator, parseFloor, parseParking, type ParkingText } from "./listing-text.js"
 import type { ExtractFilter, ExtractParams } from "./types.js"
 
@@ -58,6 +59,8 @@ interface Row {
   riesgo_tope_VIS: boolean
   flags: string[]
   fecha_publicacion: string
+  latitud: number | null
+  longitud: number | null
   // helpers (not exported)
   text: string
   barrioKeys: string[]
@@ -109,6 +112,8 @@ function frStructured(hit: any): Row {
     localidad: locality,
     ciudad: city,
     fecha_publicacion: l.created_at ?? "",
+    latitud: typeof l.latitude === "number" ? l.latitude : null,
+    longitud: typeof l.longitude === "number" ? l.longitude : null,
     text,
     barrioKeys: [titleBarrio, ...landmarks, ...neighbourhoods.slice(0, 1)].filter(Boolean),
     ...parkingSignal(garage, parkingText, hasGarageFacility),
@@ -149,6 +154,8 @@ function mcStructured(p: any): Row {
     localidad: p.zone?.name && p.zone.name !== "Otros" ? `zona ${p.zone.name}` : "",
     ciudad: p.city?.name ?? "",
     fecha_publicacion: (p.publishedDate ?? "").slice(0, 10),
+    latitud: typeof p.location?.lat === "number" ? p.location.lat : null,
+    longitud: typeof p.location?.lon === "number" ? p.location.lon : null,
     text,
     barrioKeys: [nb.commonName, nb.name].filter(Boolean),
     ...parkingSignal(parking, parkingText, false),
@@ -194,6 +201,7 @@ function applyFilters(row: Row): Verdict {
   if (row.habitaciones === null) row.flags.push("habitaciones_desconocidas")
   if (row.banos === null) row.flags.push("banos_desconocidos")
   if (row.area_m2 === null) row.flags.push("area_desconocida")
+  if (row.ciudad && !normalizeText(row.ciudad).includes("bogota")) row.flags.push("ciudad_no_es_bogota")
 
   switch (row.parkingSignal) {
     case "count":
@@ -256,7 +264,7 @@ function isDuplicate(a: Row, b: Row): boolean {
 const COLUMNS = [
   "portal", "id", "url", "titulo", "precio", "area_m2", "precio_m2", "habitaciones", "banos",
   "parqueaderos", "piso", "ascensor", "administracion", "estrato", "antiguedad", "barrio",
-  "localidad", "riesgo_tope_VIS", "flags_dudosos", "fecha_publicacion",
+  "localidad", "riesgo_tope_VIS", "flags_dudosos", "fecha_publicacion", "latitud", "longitud",
 ] as const
 
 function csvCell(v: unknown): string {
@@ -323,6 +331,16 @@ async function main() {
             stats[portal].outside++
             continue
           }
+          // The portals match polygons loosely; double-check locally
+          if (
+            !bogotaOnly &&
+            row.latitud !== null &&
+            row.longitud !== null &&
+            !polygons.some((pg) => pointInPolygon(row.longitud!, row.latitud!, pg.georeference.coordinates[0]))
+          ) {
+            stats[portal].outside++
+            continue
+          }
           rows.set(k, row)
         }
       } catch (e) {
@@ -360,13 +378,24 @@ async function main() {
 
   await mkdir(dirname(OUT), { recursive: true })
   await writeFile(OUT, toCsv(final))
+  const mapFile = OUT.replace(/\.csv$/i, "") + ".html"
+  await writeFile(
+    mapFile,
+    renderMapPage({
+      generatedAt: new Date().toISOString(),
+      polygons: polygons.map((p) => ({ name: p.name, ring: p.georeference.coordinates[0] })),
+      rows: final.map(({ text: _t, barrioKeys: _b, parkingSignal: _p, ciudad: _c, ...r }) => r),
+      visCap: VIS_CAP,
+      maxPrice: MAX_PRICE,
+    }),
+  )
 
   // ── Summary ──
   console.log("\n══════ Resumen ══════")
   for (const [portal, s] of Object.entries(stats)) {
     console.log(`${portal}:`)
     console.log(`  total reportado por la API: ${s.apiTotal}`)
-    console.log(`  descargados: ${s.fetched}${bogotaOnly ? ` (fuera de Bogotá: ${s.outside})` : ""}`)
+    console.log(`  descargados: ${s.fetched} (${bogotaOnly ? "fuera de Bogotá" : "fuera del polígono"}: ${s.outside})`)
     console.log(`  descartados: ${JSON.stringify(s.discarded)}`)
     console.log(`  duplicados con el otro portal: ${s.dupes}`)
     console.log(`  pasaron filtros: ${s.passed} (con datos dudosos: ${s.doubtful})`)
@@ -380,6 +409,7 @@ async function main() {
   console.log(`Flags: ${JSON.stringify(flagCounts)}`)
   console.log(`HTTP: ${httpStats.network} peticiones de red, ${httpStats.cached} desde cache (${CACHE})`)
   console.log(`CSV: ${OUT}`)
+  console.log(`Mapa: ${mapFile}`)
 }
 
 main().catch((e) => {
