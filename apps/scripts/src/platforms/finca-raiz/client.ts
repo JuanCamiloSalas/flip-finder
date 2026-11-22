@@ -4,6 +4,7 @@ import {
   PROPERTY_STATUS,
 } from "../dictionary.js"
 import { transformFincaRaiz } from "./transformer.js"
+import { postJson } from "../../http.js"
 import type {
   ExtractFilter,
   ExtractParams,
@@ -58,6 +59,11 @@ function buildParams(polygon: ExtractFilter, params: ExtractParams, page: number
     searchParams.garage = params.parking
   }
 
+  if (params.priceRange) {
+    searchParams.minPrice = params.priceRange[0]
+    searchParams.maxPrice = params.priceRange[1]
+  }
+
   if (params.areaRange) {
     searchParams.m2Min = params.areaRange[0]
     searchParams.m2Max = params.areaRange[1]
@@ -66,10 +72,18 @@ function buildParams(polygon: ExtractFilter, params: ExtractParams, page: number
   return searchParams
 }
 
+interface FrResponse {
+  hits?: {
+    total: { value: number }
+    hits: unknown[]
+  }
+}
+
 async function fetchPage(
   polygon: ExtractFilter,
   params: ExtractParams,
   page: number,
+  rows = ROWS_PER_PAGE,
 ): Promise<{
   properties: unknown[]
   total: number
@@ -78,7 +92,7 @@ async function fetchPage(
 
   const body = {
     variables: {
-      rows: ROWS_PER_PAGE,
+      rows,
       params: searchParams,
       page,
       source: 10,
@@ -86,27 +100,32 @@ async function fetchPage(
     query: "",
   }
 
-  const response = await fetch(API_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  })
-
-  if (!response.ok) {
-    throw new Error(`FincaRaiz API error: ${response.status}`)
-  }
-
-  const json = (await response.json()) as {
-    hits: {
-      total: { value: number }
-      hits: unknown[]
-    }
-  }
+  const json = await postJson<FrResponse>(API_URL, body, {}, "fincaraiz", (j) => !!j.hits)
 
   return {
-    properties: json.hits.hits ?? [],
-    total: json.hits.total.value,
+    properties: json.hits!.hits ?? [],
+    total: json.hits!.total.value,
   }
+}
+
+/** Raw (untransformed) hits, up to maxPages pages of `rows` items. */
+export async function fetchRawPages(
+  polygon: ExtractFilter,
+  params: ExtractParams,
+  maxPages = Infinity,
+  rows = 100,
+): Promise<{ items: unknown[]; total: number }> {
+  const items: unknown[] = []
+  let total = 0
+  for (let page = 1; page <= maxPages; page++) {
+    const result = await fetchPage(polygon, params, page, rows)
+    total = result.total
+    if (result.properties.length === 0) break
+    items.push(...result.properties)
+    console.log(`  [FincaRaiz] ${polygon.name}: ${items.length}/${total}`)
+    if (page * rows >= total) break
+  }
+  return { items, total }
 }
 
 async function fetchAllProperties(

@@ -6,6 +6,7 @@
   "scripts": {
     "extract": "tsx src/extract.ts",
     "analyse": "tsx src/analyse.ts",
+    "search": "tsx src/search.ts",
     "prisma:generate": "prisma generate --schema=../backend/prisma/schema.prisma"
   },
   "dependencies": {
