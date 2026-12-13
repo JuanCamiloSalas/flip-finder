@@ -115,8 +115,11 @@ const cssVar = (v) => getComputedStyle(document.documentElement).getPropertyValu
 
 const rows = DATA.rows.map((r, i) => ({ ...r, i, cat: category(r) }));
 const map = L.map("map", { zoomControl: true });
-L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 19, attribution: "&copy; OpenStreetMap",
+// OSM's tile servers answer 403 to pages opened from file:// (no Referer) and
+// CARTO now requires an API key, so use Esri's keyless street basemap.
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19,
+  attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, OpenStreetMap contributors",
 }).addTo(map);
 
 const polyLayers = DATA.polygons.map((p) =>
